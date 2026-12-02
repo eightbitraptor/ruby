@@ -2049,17 +2049,70 @@ obj_traverse_i(VALUE obj, struct obj_traverse_data *data)
     return stopped;
 }
 
-void
-rb_ractor_error_chain_splice(struct rb_ractor_error_chain *chain, VALUE nested)
-{
-    if (!chain || NIL_P(nested)) return;
+enum {
+    RACTOR_ERROR_CHAIN_HEAD = 9,
+    RACTOR_ERROR_CHAIN_TAIL = 4,
+    RACTOR_ERROR_CHAIN_BUFFERED_TAIL = RACTOR_ERROR_CHAIN_TAIL + 5,
+};
 
-    if (NIL_P(chain->str)) {
-        chain->str = nested;
+void
+rb_ractor_error_chain_append(struct rb_ractor_error_chain *chain, const char *fmt, ...)
+{
+    if (!chain) return;
+
+    va_list args;
+    va_start(args, fmt);
+
+    if (chain->depth++ < RACTOR_ERROR_CHAIN_HEAD) {
+        if (NIL_P(chain->str)) {
+            chain->str = rb_vsprintf(fmt, args);
+        }
+        else {
+            rb_str_vcatf(chain->str, fmt, args);
+        }
     }
     else {
-        rb_str_update(chain->str, 0, 0, nested);
+        if (!chain->tail) {
+            chain->tail = rb_ary_hidden_new(RACTOR_ERROR_CHAIN_BUFFERED_TAIL);
+        }
+        else if (RARRAY_LEN(chain->tail) == RACTOR_ERROR_CHAIN_BUFFERED_TAIL) {
+            rb_ary_shift(chain->tail);
+        }
+        rb_ary_push(chain->tail, rb_vsprintf(fmt, args));
     }
+
+    va_end(args);
+}
+
+void
+rb_ractor_error_chain_splice(struct rb_ractor_error_chain *chain, struct rb_ractor_error_chain *nested)
+{
+    if (!chain || NIL_P(nested->str)) return;
+
+    RUBY_ASSERT(NIL_P(chain->str));
+    chain->str = nested->str;
+    chain->tail = nested->tail;
+    chain->depth = nested->depth;
+}
+
+VALUE
+rb_ractor_error_chain_str(struct rb_ractor_error_chain *chain)
+{
+    VALUE tail = chain->tail;
+    if (!tail) return chain->str;
+
+    long len = RARRAY_LEN(tail), i = 0;
+    if (chain->depth > RACTOR_ERROR_CHAIN_HEAD + RACTOR_ERROR_CHAIN_BUFFERED_TAIL) {
+        i = len - RACTOR_ERROR_CHAIN_TAIL;
+        rb_str_catf(chain->str, "\n  ... %ld levels...",
+                    chain->depth - RACTOR_ERROR_CHAIN_HEAD - RACTOR_ERROR_CHAIN_TAIL);
+    }
+    for (; i < len; i++) {
+        rb_str_append(chain->str, RARRAY_AREF(tail, i));
+    }
+    chain->tail = 0;
+    RB_GC_GUARD(tail);
+    return chain->str;
 }
 
 static int
@@ -2181,7 +2234,7 @@ make_shareable_check_shareable(VALUE obj, struct obj_traverse_data *data)
             VALUE proc_exc = Qfalse;
 
             if (!rb_proc_ractor_make_shareable_continue(obj, Qundef, data->chain ? &nested : NULL, &proc_exc)) {
-                rb_ractor_error_chain_splice(data->chain, nested.str);
+                rb_ractor_error_chain_splice(data->chain, &nested);
                 return make_shareable_error(data, proc_exc);
             }
             return traverse_cont;
@@ -2239,7 +2292,7 @@ rb_ractor_make_shareable(VALUE obj)
         if (!exception) {
             exception = rb_exc_new3(rb_eRactorError, rb_sprintf("can not make shareable object for %+"PRIsVALUE, obj));
         }
-        rb_ractor_raise_with_chain(exception, chain.str);
+        rb_ractor_raise_with_chain(exception, &chain);
     }
     RB_GC_GUARD(chain.str);
     RB_GC_GUARD(exception);
@@ -2275,16 +2328,17 @@ rb_ractor_ensure_main_ractor(const char *msg)
 }
 
 void
-rb_ractor_raise_with_chain(VALUE exception, VALUE chain)
+rb_ractor_raise_with_chain(VALUE exception, struct rb_ractor_error_chain *chain)
 {
-    if (!NIL_P(chain)) {
-        rb_ivar_set(exception, id_reference_chain, chain);
+    VALUE str = chain ? rb_ractor_error_chain_str(chain) : Qnil;
+    if (!NIL_P(str)) {
+        rb_ivar_set(exception, id_reference_chain, str);
     }
     rb_exc_raise(exception);
 }
 
 void
-rb_ractor_raise_isolation_error_with_chain(VALUE klass, VALUE chain, const char *fmt, ...)
+rb_ractor_raise_isolation_error_with_chain(VALUE klass, struct rb_ractor_error_chain *chain, const char *fmt, ...)
 {
     va_list args;
     va_start(args, fmt);
@@ -4366,7 +4420,7 @@ ractor_shareable_proc(rb_execution_context_t *ec, VALUE replace_self, bool is_la
 {
     struct rb_ractor_error_chain chain = { .str = Qnil };
     if (!rb_ractor_shareable_p_chain(replace_self, &chain)) {
-        rb_ractor_raise_isolation_error_with_chain(rb_eRactorIsolationError, chain.str,
+        rb_ractor_raise_isolation_error_with_chain(rb_eRactorIsolationError, &chain,
                                                    "self should be shareable: %" PRIsVALUE, replace_self);
     }
     else {
@@ -4709,7 +4763,7 @@ ractor_shareable_p_one(struct class_field_shareable_p *c)
     // any non-local exit answers "not shareable": a postponed job cannot propagate it
     if (state) rb_set_errinfo(Qnil);
     c->shareable = !state && RTEST(result);
-    if (!state && !c->shareable && RB_TYPE_P(k.chain.str, T_STRING)) shareable_p_set_chain(c, k.chain.str);
+    if (!state && !c->shareable && RB_TYPE_P(k.chain.str, T_STRING)) shareable_p_set_chain(c, rb_ractor_error_chain_str(&k.chain));
     RB_GC_GUARD(k.chain.str);
     // a reader not waiting yet takes the answer from c; only a waiting one needs the port
     rb_atomic_t st = RUBY_ATOMIC_CAS(c->state, SHAREABLE_P_PENDING, SHAREABLE_P_DONE);
@@ -4937,7 +4991,7 @@ rb_class_field_shareable_p(VALUE klass, VALUE val, struct rb_ractor_error_chain 
                  * objspace, klass's owner has terminated). */
                 struct shareable_p_check k = { val, { .str = Qnil } };
                 result = rb_protect(shareable_p_check_body, (VALUE)&k, &state);
-                if (!state && !RTEST(result)) zombie_chain = k.chain.str;
+                if (!state && !RTEST(result)) zombie_chain = rb_ractor_error_chain_str(&k.chain);
                 st = DONE;
             }
             else {

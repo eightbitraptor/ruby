@@ -2632,6 +2632,51 @@ class TestRactor < Test::Unit::TestCase
                  e.detailed_message.lines[1..].map(&:chomp)
   end
 
+  def test_error_chain_elides_middle_of_long_chain
+    e = assert_unshareable(nested_hash(100, Mutex.new), exception: Ractor::Error)
+    expected = (0...9).map { |i| "  from Hash value at key :l#{i}" } +
+               ["  ... 87 levels..."] +
+               (96...100).map { |i| "  from Hash value at key :l#{i}" }
+    assert_equal expected, e.detailed_message.lines[1..].map(&:chomp)
+  end
+
+  def test_error_chain_elides_only_past_threshold
+    e = assert_unshareable(nested_hash(18, Mutex.new), exception: Ractor::Error)
+    assert_equal (0...18).map { |i| "  from Hash value at key :l#{i}" },
+                 e.detailed_message.lines[1..].map(&:chomp)
+
+    e = assert_unshareable(nested_hash(19, Mutex.new), exception: Ractor::Error)
+    lines = e.detailed_message.lines[1..].map(&:chomp)
+    assert_equal 14, lines.size
+    assert_equal "  ... 6 levels...", lines[9]
+  end
+
+  def test_error_chain_elides_across_captured_outer_variable
+    x = nested_hash(10, +"mutable", freeze: true)
+    obj = nil.instance_exec { -> { x } }
+    10.times { obj = [obj] }
+
+    e = assert_unshareable(obj, /\Acannot make a shareable Proc because it can refer unshareable object/)
+    lines = e.detailed_message.lines[1..].map(&:chomp)
+    assert_equal (0...9).map { |i| "  from Hash value at key :l#{i}" }, lines[0, 9]
+    assert_equal "  ... 8 levels...", lines[9]
+    assert_equal ["  from Array element at index 0"] * 4, lines[10..]
+  end
+
+  def test_error_chain_from_other_ractor_is_elided
+    assert_ractor(<<~'RUBY')
+      DEEP_UNSHAREABLE = 30.times.inject(+"mutable") { |obj, i| { "l#{i}": obj }.freeze }
+      e = Ractor.new { DEEP_UNSHAREABLE rescue $! }.value
+      assert_kind_of Ractor::IsolationError, e
+      refute_match(/\n  from /, e.message)
+      lines = e.detailed_message.lines[1..].map(&:chomp)
+      assert_equal 14, lines.size
+      assert_equal "  from Hash value at key :l0", lines[0]
+      assert_equal "  ... 17 levels...", lines[9]
+      assert_equal "  from Hash value at key :l29", lines[13]
+    RUBY
+  end
+
   def test_error_wraps_freeze_error
     obj = Class.new do
       undef_method :freeze
@@ -2728,5 +2773,12 @@ class TestRactor < Test::Unit::TestCase
     assert_match(detailed_message, e.detailed_message) if detailed_message
     refute Ractor.shareable?(obj), "despite raising, object became shareable"
     e
+  end
+
+  def nested_hash(depth, leaf, freeze: false)
+    depth.times.inject(leaf) do |obj, i|
+      h = { "l#{i}": obj }
+      freeze ? h.freeze : h
+    end
   end
 end

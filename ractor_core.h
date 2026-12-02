@@ -281,18 +281,23 @@ st_table *rb_ractor_targeted_hooks(rb_ractor_t *cr);
  * `looped` and its own chain is discarded. */
 struct rb_ractor_error_chain {
     VALUE str;
+    VALUE tail;
+    long depth;
     st_table *visited;
     bool looped;
 };
-void rb_ractor_error_chain_splice(struct rb_ractor_error_chain *chain, VALUE nested);
-NORETURN(void rb_ractor_raise_with_chain(VALUE exception, VALUE chain));
+RBIMPL_ATTR_FORMAT(RBIMPL_PRINTF_FORMAT, 2, 3)
+void rb_ractor_error_chain_append(struct rb_ractor_error_chain *chain, const char *fmt, ...);
+void rb_ractor_error_chain_splice(struct rb_ractor_error_chain *chain, struct rb_ractor_error_chain *nested);
+VALUE rb_ractor_error_chain_str(struct rb_ractor_error_chain *chain);
+NORETURN(void rb_ractor_raise_with_chain(VALUE exception, struct rb_ractor_error_chain *chain));
 
 RUBY_SYMBOL_EXPORT_BEGIN
 void rb_ractor_finish_marking(bool full_mark);
 
 bool rb_ractor_shareable_p_continue(VALUE obj, struct rb_ractor_error_chain *chain);
 RBIMPL_ATTR_FORMAT(RBIMPL_PRINTF_FORMAT, 3, 4)
-NORETURN(void rb_ractor_raise_isolation_error_with_chain(VALUE klass, VALUE chain, const char *fmt, ...));
+NORETURN(void rb_ractor_raise_isolation_error_with_chain(VALUE klass, struct rb_ractor_error_chain *chain, const char *fmt, ...));
 
 // THIS FUNCTION SHOULD NOT CALL WHILE INCREMENTAL MARKING!!
 // This function is for T_DATA::free_func
@@ -430,25 +435,6 @@ static inline unsigned int
 rb_ractor_targeted_hooks_cnt(rb_ractor_t *cr)
 {
     return cr->pub.targeted_hooks_cnt;
-}
-
-RBIMPL_ATTR_FORMAT(RBIMPL_PRINTF_FORMAT, 2, 3)
-static inline void
-rb_ractor_error_chain_append(struct rb_ractor_error_chain *chain, const char *fmt, ...)
-{
-    if (!chain) return;
-
-    va_list args;
-    va_start(args, fmt);
-
-    if (NIL_P(chain->str)) {
-        chain->str = rb_vsprintf(fmt, args);
-    }
-    else {
-        rb_str_vcatf(chain->str, fmt, args);
-    }
-
-    va_end(args);
 }
 
 #if RACTOR_CHECK_MODE > 0
