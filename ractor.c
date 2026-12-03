@@ -52,6 +52,7 @@ static VALUE rb_cRactorMovedObject;
 static ID id_marshal_dump, id_marshal_load;
 static ID id_dump, id_load, id_dump_data, id_load_data;
 static ID id_reference_chain;
+extern ID ruby_static_id_cause;
 
 static void vm_ractor_blocking_cnt_inc(rb_vm_t *vm, rb_ractor_t *r, const char *file, int line);
 
@@ -2192,7 +2193,10 @@ rescue_freeze(VALUE data, VALUE freeze_exception)
 {
     struct rescue_freeze_data *rescue_freeze_data = (struct rescue_freeze_data *)data;
     VALUE exception = rb_exc_new_cstr(rb_eRactorError, "raised calling #freeze");
-    rb_ivar_set(exception, rb_intern("cause"), freeze_exception);
+    rb_ivar_set(exception, ruby_static_id_cause, freeze_exception);
+    if (!RB_OBJ_FROZEN(freeze_exception) && !rb_ivar_defined(freeze_exception, ruby_static_id_cause)) {
+        rb_ivar_set(freeze_exception, ruby_static_id_cause, Qnil);
+    }
     rescue_freeze_data->exception = exception;
     return Qfalse;
 }
