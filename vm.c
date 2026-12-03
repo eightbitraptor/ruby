@@ -1759,7 +1759,7 @@ rb_proc_ractor_make_shareable_continue(VALUE self, VALUE replace_self, struct rb
             if (chain && !self_chain.looped) {
                 rb_ractor_error_chain_splice(chain, self_chain.str);
                 rb_ractor_error_chain_append(chain, "\n  from block's self (an instance of %"PRIsVALUE")",
-                                             rb_class_real(CLASS_OF(block_self)));
+                                             rb_class_name(CLASS_OF(block_self)));
             }
             if (exception) {
                 *exception = rb_exc_new_str(rb_eRactorIsolationError,
@@ -1792,7 +1792,7 @@ rb_proc_ractor_make_shareable_continue(VALUE self, VALUE replace_self, struct rb
             if (chain && !self_chain.looped) {
                 rb_ractor_error_chain_splice(chain, self_chain.str);
                 rb_ractor_error_chain_append(chain, "\n  from proc's self (an instance of %"PRIsVALUE")",
-                                             rb_class_real(CLASS_OF(proc_self)));
+                                             rb_class_name(CLASS_OF(proc_self)));
             }
             if (exception) {
                 *exception = rb_exc_new_str(rb_eRactorIsolationError,
