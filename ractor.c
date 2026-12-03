@@ -1867,7 +1867,7 @@ obj_traverse_body(VALUE obj, struct obj_traverse_data *data)
             for (rb_len_t i = 0; i < RARRAY_LEN(obj); i++) {
                 VALUE e = RARRAY_AREF(obj, i);
                 if (obj_traverse_i(e, data)) {
-                    rb_ractor_error_chain_append(data->chain, "\n  from Array element at index %d", i);
+                    rb_ractor_error_chain_append(data->chain, "\n  from Array element at index %"PRIdLEN, i);
                     return 1;
                 }
             }

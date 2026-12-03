@@ -289,6 +289,7 @@ RUBY_SYMBOL_EXPORT_BEGIN
 void rb_ractor_finish_marking(bool full_mark);
 
 bool rb_ractor_shareable_p_continue(VALUE obj, struct rb_ractor_error_chain *chain);
+RBIMPL_ATTR_FORMAT(RBIMPL_PRINTF_FORMAT, 3, 4)
 NORETURN(void rb_ractor_raise_isolation_error_with_chain(VALUE klass, VALUE chain, const char *fmt, ...));
 
 // THIS FUNCTION SHOULD NOT CALL WHILE INCREMENTAL MARKING!!
@@ -429,6 +430,7 @@ rb_ractor_targeted_hooks_cnt(rb_ractor_t *cr)
     return cr->pub.targeted_hooks_cnt;
 }
 
+RBIMPL_ATTR_FORMAT(RBIMPL_PRINTF_FORMAT, 2, 3)
 static inline void
 rb_ractor_error_chain_append(struct rb_ractor_error_chain *chain, const char *fmt, ...)
 {
