@@ -2537,6 +2537,62 @@ class TestRactor < Test::Unit::TestCase
     refute_match(/\(a Struct\)/, e.detailed_message)
   end
 
+  def test_error_includes_captured_outer_variable_chain
+    pr = nil.instance_exec do
+      x = [+"mutable"].freeze
+      -> { x }
+    end
+    e = assert_unshareable([pr], /\Acannot make a shareable Proc because it can refer unshareable object/)
+    refute_match(/\n  from /, e.message)
+    lines = e.detailed_message.lines[1..].map(&:chomp)
+    assert_equal "  from Array element at index 0", lines[0]
+    assert_match(/\A  from variable 'x' captured by \x23<Proc:/, lines[1])
+    assert_equal "  from Array element at index 0", lines[2]
+  end
+
+  def test_error_chain_does_not_repeat_cycle_through_captured_outer_variable
+    app = Object.new
+    cb = nil.instance_exec { -> { app } }
+    app.instance_variable_set(:@cb, cb)
+
+    e = assert_unshareable([app], /\Acannot make a shareable Proc because it can refer unshareable object/)
+    lines = e.detailed_message.lines[1..].map(&:chomp)
+    assert_equal 3, lines.size
+    assert_match(/\A  from variable 'app' captured by \x23<Proc:/, lines[0])
+    assert_equal "  from @cb on an instance of Object", lines[1]
+    assert_equal "  from Array element at index 0", lines[2]
+  end
+
+  def test_error_includes_reassigned_outer_variable_proc_chain
+    pr = nil.instance_exec do
+      x = 1
+      cb = -> { x }
+      x = 2
+      cb
+    end
+    e = assert_unshareable([pr], /'x' may be reassigned/)
+    refute_match(/\n  from /, e.message)
+    lines = e.detailed_message.lines[1..].map(&:chomp)
+    assert_match(/\A  from \x23<Proc:/, lines[0])
+    assert_equal "  from Array element at index 0", lines[1]
+  end
+
+  def test_shareable_proc_error_puts_chain_in_detailed_message_only
+    self_arg = [+"mutable"].freeze
+    e1 = assert_raise(Ractor::IsolationError) do
+      Ractor.shareable_proc(self: self_arg) {}
+    end
+    refute_match(/\n  from /, e1.message)
+    assert_match(/from Array element at index 0/, e1.detailed_message)
+
+    captured = [+"mutable"].freeze
+    e2 = assert_raise(Ractor::IsolationError) do
+      Ractor.shareable_proc { captured }
+    end
+    refute_match(/\n  from /, e2.message)
+    assert_match(/from Array element at index 0\n  from variable 'captured' captured by \x23<Proc:/, e2.detailed_message)
+  end
+
   def test_error_includes_block_self
     pr = -> {}
     assert_unshareable(pr, detailed_message: /from block's self \(an instance of #{self.class.name}\)/)
