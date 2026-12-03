@@ -2677,6 +2677,43 @@ class TestRactor < Test::Unit::TestCase
     RUBY
   end
 
+  def test_error_chain_with_mixed_encodings_across_ractors
+    assert_ractor(<<~'RUBY')
+      build_mixed = -> do
+        obj = Object.new
+        obj.instance_variable_set("@\u3042".to_sym, +"mutable")
+        obj.freeze
+        9.times { |i| obj = { i => obj }.freeze }
+        outer = Object.new
+        outer.instance_variable_set("@\xFF".b.to_sym, obj)
+        outer.freeze
+      end
+
+      MIXED = build_mixed.call
+      e = Ractor.new { MIXED rescue $! }.value
+      assert_kind_of Ractor::IsolationError, e
+      assert_include(e.detailed_message, "from @\u3042 on an instance of Object")
+
+      port = Ractor::Port.new
+      r = Ractor.new(port) do |p|
+        klass = Class.new
+        obj = Object.new
+        obj.instance_variable_set("@\u3042".to_sym, +"mutable")
+        obj.freeze
+        9.times { |i| obj = { i => obj }.freeze }
+        outer = Object.new
+        outer.instance_variable_set("@\xFF".b.to_sym, obj)
+        klass.const_set(:MIXED, outer.freeze)
+        p.send(klass)
+        nil
+      end
+      klass = port.receive
+      r.join
+      e2 = assert_raise(Ractor::IsolationError) { klass::MIXED }
+      assert_include(e2.detailed_message, "from @\u3042 on an instance of Object")
+    RUBY
+  end
+
   def test_error_wraps_freeze_error
     obj = Class.new do
       undef_method :freeze

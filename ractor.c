@@ -2108,7 +2108,7 @@ rb_ractor_error_chain_str(struct rb_ractor_error_chain *chain)
                     chain->depth - RACTOR_ERROR_CHAIN_HEAD - RACTOR_ERROR_CHAIN_TAIL);
     }
     for (; i < len; i++) {
-        rb_str_append(chain->str, RARRAY_AREF(tail, i));
+        rb_str_catf(chain->str, "%"PRIsVALUE, RARRAY_AREF(tail, i));
     }
     chain->tail = 0;
     RB_GC_GUARD(tail);
@@ -4716,7 +4716,13 @@ static VALUE
 shareable_p_check_body(VALUE arg)
 {
     struct shareable_p_check *const k = (struct shareable_p_check *)arg;
-    return RBOOL(rb_ractor_shareable_p_chain(k->val, &k->chain));
+    if (rb_ractor_shareable_p_chain(k->val, &k->chain)) {
+        return Qtrue;
+    }
+    if (!RB_VM_LOCKED_P()) {
+        rb_ractor_error_chain_str(&k->chain);
+    }
+    return Qfalse;
 }
 
 static void
@@ -4769,7 +4775,7 @@ ractor_shareable_p_one(struct class_field_shareable_p *c)
     // any non-local exit answers "not shareable": a postponed job cannot propagate it
     if (state) rb_set_errinfo(Qnil);
     c->shareable = !state && RTEST(result);
-    if (!state && !c->shareable && RB_TYPE_P(k.chain.str, T_STRING)) shareable_p_set_chain(c, rb_ractor_error_chain_str(&k.chain));
+    if (!state && !c->shareable && RB_TYPE_P(k.chain.str, T_STRING)) shareable_p_set_chain(c, k.chain.str);
     RB_GC_GUARD(k.chain.str);
     // a reader not waiting yet takes the answer from c; only a waiting one needs the port
     rb_atomic_t st = RUBY_ATOMIC_CAS(c->state, SHAREABLE_P_PENDING, SHAREABLE_P_DONE);
@@ -4983,7 +4989,7 @@ rb_class_field_shareable_p(VALUE klass, VALUE val, struct rb_ractor_error_chain 
     while (1) {
         enum { HERE, DONE, PUSHED, RETRY } st;
         VALUE result = Qfalse;
-        VALUE zombie_chain = Qnil;
+        struct rb_ractor_error_chain zombie_chain = { .str = Qnil };
         int state = 0;
         // keeps val's page from moving (absorb) and its objspace from changing hands
         RB_VM_LOCKING() {
@@ -4997,7 +5003,7 @@ rb_class_field_shareable_p(VALUE klass, VALUE val, struct rb_ractor_error_chain 
                  * objspace, klass's owner has terminated). */
                 struct shareable_p_check k = { val, { .str = Qnil } };
                 result = rb_protect(shareable_p_check_body, (VALUE)&k, &state);
-                if (!state && !RTEST(result)) zombie_chain = rb_ractor_error_chain_str(&k.chain);
+                if (!state && !RTEST(result)) zombie_chain = k.chain;
                 st = DONE;
             }
             else {
@@ -5009,7 +5015,9 @@ rb_class_field_shareable_p(VALUE klass, VALUE val, struct rb_ractor_error_chain 
           case DONE:
             shareable_p_free(c);
             if (state) rb_jump_tag(state); // outside the lock
-            if (chain && !NIL_P(zombie_chain)) chain->str = zombie_chain;
+            if (chain && !NIL_P(zombie_chain.str)) {
+                chain->str = rb_ractor_error_chain_str(&zombie_chain);
+            }
             return RTEST(result);
           case PUSHED: return shareable_p_wait(c, chain);
           case RETRY: break;
