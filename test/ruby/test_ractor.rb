@@ -2500,6 +2500,36 @@ class TestRactor < Test::Unit::TestCase
     assert_unshareable({ -> {} => true }, detailed_message: /from Hash key #<Proc:0x[[:xdigit:]]+ #{__FILE__}:#{__LINE__}/)
   end
 
+  def test_shareable_p_does_not_call_inspect_on_hash_key
+    no_inspect_key = Class.new { undef_method :inspect }.new.freeze
+    refute Ractor.shareable?({ no_inspect_key => +"mutable" }.freeze)
+
+    bad_inspect_key = Class.new do
+      def inspect = raise "should not inspect"
+    end.new.freeze
+    refute Ractor.shareable?({ bad_inspect_key => +"mutable" }.freeze)
+  end
+
+  def test_error_chain_falls_back_when_hash_key_inspect_fails
+    bad_key = Class.new do
+      def inspect = raise "inspect boom"
+    end.new.freeze
+    e = assert_unshareable({ bad_key => Mutex.new }, exception: Ractor::Error)
+    assert_match(/from Hash value at key \x23<\x23<Class:/, e.detailed_message)
+
+    no_inspect_key = Class.new { undef_method :inspect }.new.freeze
+    e2 = assert_unshareable({ no_inspect_key => Mutex.new }, exception: Ractor::Error)
+    assert_match(/from Hash value at key \x23<\x23<Class:/, e2.detailed_message)
+  end
+
+  def test_error_chain_handles_internal_ivar_ids
+    err = NameError.new("msg", :x, receiver: Mutex.new)
+    e = assert_unshareable([err], exception: Ractor::Error)
+    lines = e.detailed_message.lines[1..].map(&:chomp)
+    assert_equal "  from an instance of NameError", lines[0]
+    assert_equal "  from Array element at index 0", lines[1]
+  end
+
   def test_error_includes_hash_default_proc
     h = Hash.new {}
     assert_unshareable(h, detailed_message: /from Hash default proc/)
@@ -2781,7 +2811,11 @@ class TestRactor < Test::Unit::TestCase
       port = Ractor::Port.new
       r = Ractor.new(port) do |p|
         klass = Class.new
+        bad_key = Class.new { def inspect = raise("boom") }.new.freeze
         klass.const_set(:UNSHAREABLE, { target: [+"mutable"].freeze }.freeze)
+        klass.const_set(:BAD_INSPECT, { bad_key => [+"mutable"].freeze }.freeze)
+        klass.const_set(:NUL_SYM, { :"a\0b" => [+"mutable"].freeze }.freeze)
+        klass.const_set(:DEEP, 25.times.inject(+"mutable") { |obj, i| { "l#{i}": obj }.freeze })
         p.send(klass)
         nil
       end
@@ -2791,6 +2825,17 @@ class TestRactor < Test::Unit::TestCase
       e = assert_raise(Ractor::IsolationError) { klass::UNSHAREABLE }
       refute_match(/from Array element/, e.message)
       assert_match(/from Array element at index 0\n  from Hash value at key :target/, e.detailed_message)
+
+      e2 = assert_raise(Ractor::IsolationError) { klass::BAD_INSPECT }
+      assert_match(/from Hash value at key \x23<\x23<Class:/, e2.detailed_message)
+
+      e3 = assert_raise(Ractor::IsolationError) { klass::NUL_SYM }
+      assert_match(/from Hash value at key :"a\\x00b"/, e3.detailed_message)
+
+      e4 = assert_raise(Ractor::IsolationError) { klass::DEEP }
+      lines = e4.detailed_message.lines[1..].map(&:chomp)
+      assert_equal 14, lines.size
+      assert_equal "  ... 12 levels...", lines[9]
     RUBY
   end
 

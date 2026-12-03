@@ -285,6 +285,7 @@ struct rb_ractor_error_chain {
     long depth;
     st_table *visited;
     bool looped;
+    bool no_ruby;
 };
 RBIMPL_ATTR_FORMAT(RBIMPL_PRINTF_FORMAT, 2, 3)
 void rb_ractor_error_chain_append(struct rb_ractor_error_chain *chain, const char *fmt, ...);
