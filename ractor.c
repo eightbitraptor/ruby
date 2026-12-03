@@ -2218,10 +2218,7 @@ rb_ractor_make_shareable(VALUE obj)
         if (!exception) {
             exception = rb_exc_new3(rb_eRactorError, rb_sprintf("can not make shareable object for %+"PRIsVALUE, obj));
         }
-        if (!NIL_P(chain.str)) {
-            rb_ivar_set(exception, id_reference_chain, chain.str);
-        }
-        rb_exc_raise(exception);
+        rb_ractor_raise_with_chain(exception, chain.str);
     }
     RB_GC_GUARD(chain.str);
     RB_GC_GUARD(exception);
@@ -2256,7 +2253,14 @@ rb_ractor_ensure_main_ractor(const char *msg)
     }
 }
 
-NORETURN(void rb_ractor_raise_isolation_error_with_chain(VALUE klass, VALUE chain, const char *fmt, ...));
+void
+rb_ractor_raise_with_chain(VALUE exception, VALUE chain)
+{
+    if (!NIL_P(chain)) {
+        rb_ivar_set(exception, id_reference_chain, chain);
+    }
+    rb_exc_raise(exception);
+}
 
 void
 rb_ractor_raise_isolation_error_with_chain(VALUE klass, VALUE chain, const char *fmt, ...)
@@ -2266,11 +2270,7 @@ rb_ractor_raise_isolation_error_with_chain(VALUE klass, VALUE chain, const char 
     VALUE message = rb_vsprintf(fmt, args);
     va_end(args);
 
-    VALUE exception = rb_exc_new_str(klass, message);
-    if (!NIL_P(chain)) {
-        rb_ivar_set(exception, id_reference_chain, chain);
-    }
-    rb_exc_raise(exception);
+    rb_ractor_raise_with_chain(rb_exc_new_str(klass, message), chain);
 }
 
 static enum obj_traverse_iterator_result
@@ -4343,8 +4343,10 @@ ractor_local_value_store_if_absent(rb_execution_context_t *ec, VALUE self, VALUE
 static VALUE
 ractor_shareable_proc(rb_execution_context_t *ec, VALUE replace_self, bool is_lambda)
 {
-    if (!rb_ractor_shareable_p(replace_self)) {
-        rb_raise(rb_eRactorIsolationError, "self should be shareable: %" PRIsVALUE, replace_self);
+    struct rb_ractor_error_chain chain = { .str = Qnil };
+    if (!rb_ractor_shareable_p_chain(replace_self, &chain)) {
+        rb_ractor_raise_isolation_error_with_chain(rb_eRactorIsolationError, chain.str,
+                                                   "self should be shareable: %" PRIsVALUE, replace_self);
     }
     else {
         VALUE proc = is_lambda ? rb_block_lambda() : rb_block_proc();

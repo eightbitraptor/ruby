@@ -284,6 +284,7 @@ struct rb_ractor_error_chain {
     st_table *visited;
     bool looped;
 };
+NORETURN(void rb_ractor_raise_with_chain(VALUE exception, VALUE chain));
 
 RUBY_SYMBOL_EXPORT_BEGIN
 void rb_ractor_finish_marking(bool full_mark);

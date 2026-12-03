@@ -2599,6 +2599,7 @@ class TestRactor < Test::Unit::TestCase
         $!
       end.value
       assert_kind_of Ractor::IsolationError, e
+      refute_match(/from Hash default proc/, e.message)
       assert_match(/from Hash default proc/, e.detailed_message)
     RUBY
   end
@@ -2615,6 +2616,7 @@ class TestRactor < Test::Unit::TestCase
         $!
       end.value
       assert_kind_of Ractor::IsolationError, e
+      refute_match(/from Hash default proc/, e.message)
       assert_match(/from Hash default proc/, e.detailed_message)
     RUBY
   end
@@ -2631,6 +2633,7 @@ class TestRactor < Test::Unit::TestCase
         $!
       end.value
       assert_kind_of(Ractor::IsolationError, e)
+      refute_match(/from Hash default proc/, e.message)
       assert_match(/from Hash default proc/, e.detailed_message)
     RUBY
   end

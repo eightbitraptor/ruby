@@ -1302,9 +1302,9 @@ cvar_read_ractor_check(VALUE klass, ID id, VALUE val)
 {
     struct rb_ractor_error_chain chain = { .str = Qnil };
     if (UNLIKELY(!rb_class_owned_p(klass)) && !rb_class_field_shareable_p(klass, val, &chain)) {
-        rb_raise(rb_eRactorIsolationError,
-                 "can not read non-shareable class variable %"PRIsVALUE" of %"PRIsVALUE", which was created by another Ractor%"PRIsVALUE,
-                 rb_id2str(id), klass, chain.str);
+        rb_ractor_raise_isolation_error_with_chain(rb_eRactorIsolationError, chain.str,
+                 "can not read non-shareable class variable %"PRIsVALUE" of %"PRIsVALUE", which was created by another Ractor",
+                 rb_id2str(id), klass);
     }
 }
 
