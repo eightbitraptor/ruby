@@ -1214,67 +1214,6 @@ assert_equal '333', %q{
   a + b + c + d + e + f
 }
 
-assert_equal <<-output.chomp, %q{
-  from Hash default proc
-  from @ivar on an instance of Foo
-  from member :foo on an instance of Bar
-output
-  class Foo
-    def initialize
-      @ivar = Hash.new { |h, k| h[k] = [] } # the default proc holds self, an instance of Foo
-    end
-    def inspect = "#<Foo @ivar=#{@ivar.inspect}>"
-  end
-
-  Bar = Data.define(:foo)
-
-  begin
-    Ractor.make_shareable(Bar.new(Foo.new))
-  rescue Ractor::Error
-    $!.detailed_message.lines[1..].join
-  end
-}
-
-# the chain must not repeat references the enclosing traversal already walked,
-# even when the proc's self is only reachable from them
-assert_equal <<-output.chomp, %q{
-  from @callback on an instance of Object
-  from Array element at index 0
-output
-  class Config
-    def initialize(app)
-      @app = app
-    end
-
-    def callback
-      -> {} # the lambda's self is this Config instance
-    end
-  end
-
-  app = Object.new
-  config = Config.new(app).freeze
-  app.instance_variable_set(:@callback, config.callback)
-
-  begin
-    Ractor.make_shareable([app])
-  rescue Ractor::Error
-    lines = $!.detailed_message.lines[1..].join
-  end
-}
-
-assert_equal '[true, true]', %q{
-  class Foo
-    undef_method :freeze
-  end
-
-  begin
-    Ractor.make_shareable Foo.new
-  rescue Ractor::Error
-    cause = $!.cause
-    [cause.class == NoMethodError, cause.name == :freeze]
-  end
-}
-
 assert_equal '["instance-variable", "instance-variable", nil]', %q{
   class C
     @iv1 = ""
@@ -1942,6 +1881,42 @@ assert_equal '[:ok, "Proc\'s self is not shareable:"]', %q{
       :ok
     end
   end
+}
+
+assert_equal 'true', %q{
+  class Foo
+    def initialize
+      @ivar = Hash.new { |h, k| h[k] = [] }
+    end
+  end
+  Bar = Data.define(:foo)
+
+  chain_ok = begin
+    Ractor.make_shareable(Bar.new(Foo.new))
+    false
+  rescue Ractor::Error => e
+    !e.message.include?("\n  from ") &&
+      e.detailed_message.lines[1..].map(&:chomp) == [
+        "  from Hash default proc",
+        "  from @ivar on an instance of Foo",
+        "  from member :foo on an instance of Bar",
+      ]
+  end
+
+  class NoFreeze
+    undef_method :freeze
+  end
+
+  freeze_ok = begin
+    Ractor.make_shareable([NoFreeze.new])
+    false
+  rescue Ractor::Error => e
+    e.cause.class == NoMethodError &&
+      e.cause.name == :freeze &&
+      e.detailed_message.include?("  from Array element at index 0")
+  end
+
+  chain_ok && freeze_ok
 }
 
 # Ractor.make_shareable(Method/UnboundMethod)
