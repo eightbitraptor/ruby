@@ -2530,6 +2530,13 @@ class TestRactor < Test::Unit::TestCase
     assert_unshareable(s, detailed_message: /from member :member on an instance of TestRactor::S \(a Struct\)/)
   end
 
+  D = Data.define(:member)
+  def test_error_includes_data_member
+    d = D.new(-> {})
+    e = assert_unshareable(d, detailed_message: /from member :member on an instance of TestRactor::D$/)
+    refute_match(/\(a Struct\)/, e.detailed_message)
+  end
+
   def test_error_includes_block_self
     pr = -> {}
     assert_unshareable(pr, detailed_message: /from block's self \(an instance of #{self.class.name}\)/)

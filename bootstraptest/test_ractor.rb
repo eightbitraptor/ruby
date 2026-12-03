@@ -1217,7 +1217,7 @@ assert_equal '333', %q{
 assert_equal <<-output.chomp, %q{
   from Hash default proc
   from @ivar on an instance of Foo
-  from member :foo on an instance of Bar (a Struct)
+  from member :foo on an instance of Bar
 output
   class Foo
     def initialize

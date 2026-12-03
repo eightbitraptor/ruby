@@ -1906,8 +1906,9 @@ obj_traverse_body(VALUE obj, struct obj_traverse_data *data)
                     VALUE members = rb_struct_members(obj);
                     VALUE member_name = rb_array_const_ptr(members)[i];
                     rb_ractor_error_chain_append(data->chain,
-                                                 "\n  from member %+"PRIsVALUE" on an instance of %"PRIsVALUE" (a Struct)",
-                                                 member_name, rb_class_real(CLASS_OF(obj)));
+                                                 "\n  from member %+"PRIsVALUE" on an instance of %"PRIsVALUE"%s",
+                                                 member_name, rb_class_real(CLASS_OF(obj)),
+                                                 rb_obj_is_kind_of(obj, rb_cStruct) ? " (a Struct)" : "");
                     return 1;
                 }
             }
