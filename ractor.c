@@ -2386,7 +2386,7 @@ shareable_p_enter(VALUE obj, struct obj_traverse_data *data)
 }
 
 bool
-rb_ractor_shareable_p_continue(VALUE obj, struct rb_ractor_error_chain *chain)
+rb_ractor_shareable_p_chain_continue(VALUE obj, struct rb_ractor_error_chain *chain)
 {
     if (rb_obj_traverse(obj, shareable_p_enter, null_leave, mark_shareable, chain, NULL)) {
         return false;
@@ -2394,6 +2394,12 @@ rb_ractor_shareable_p_continue(VALUE obj, struct rb_ractor_error_chain *chain)
     else {
         return true;
     }
+}
+
+bool
+rb_ractor_shareable_p_continue(VALUE obj)
+{
+    return rb_ractor_shareable_p_chain_continue(obj, NULL);
 }
 
 static enum obj_traverse_iterator_result

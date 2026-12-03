@@ -291,13 +291,14 @@ void rb_ractor_error_chain_append(struct rb_ractor_error_chain *chain, const cha
 void rb_ractor_error_chain_splice(struct rb_ractor_error_chain *chain, struct rb_ractor_error_chain *nested);
 VALUE rb_ractor_error_chain_str(struct rb_ractor_error_chain *chain);
 NORETURN(void rb_ractor_raise_with_chain(VALUE exception, struct rb_ractor_error_chain *chain));
+bool rb_ractor_shareable_p_chain_continue(VALUE obj, struct rb_ractor_error_chain *chain);
+RBIMPL_ATTR_FORMAT(RBIMPL_PRINTF_FORMAT, 3, 4)
+NORETURN(void rb_ractor_raise_isolation_error_with_chain(VALUE klass, struct rb_ractor_error_chain *chain, const char *fmt, ...));
 
 RUBY_SYMBOL_EXPORT_BEGIN
 void rb_ractor_finish_marking(bool full_mark);
 
-bool rb_ractor_shareable_p_continue(VALUE obj, struct rb_ractor_error_chain *chain);
-RBIMPL_ATTR_FORMAT(RBIMPL_PRINTF_FORMAT, 3, 4)
-NORETURN(void rb_ractor_raise_isolation_error_with_chain(VALUE klass, struct rb_ractor_error_chain *chain, const char *fmt, ...));
+bool rb_ractor_shareable_p_continue(VALUE obj);
 
 // THIS FUNCTION SHOULD NOT CALL WHILE INCREMENTAL MARKING!!
 // This function is for T_DATA::free_func
@@ -317,7 +318,7 @@ rb_ractor_shareable_p_chain(VALUE obj, struct rb_ractor_error_chain *chain)
         return true;
     }
     else {
-        return rb_ractor_shareable_p_continue(obj, chain);
+        return rb_ractor_shareable_p_chain_continue(obj, chain);
     }
 }
 
