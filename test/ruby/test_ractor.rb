@@ -2497,7 +2497,7 @@ class TestRactor < Test::Unit::TestCase
   end
 
   def test_error_includes_hash_unshareable_key
-    assert_unshareable({ -> {} => true }, detailed_message: /from Hash key #<Proc:0x[[:xdigit:]]+ #{__FILE__}:#{__LINE__}/)
+    assert_unshareable({ -> {} => true }, detailed_message: /from Hash key \x23<Proc:0x[[:xdigit:]]+ #{Regexp.quote(__FILE__)}:#{__LINE__}/)
   end
 
   def test_shareable_p_does_not_call_inspect_on_hash_key
@@ -2520,6 +2520,29 @@ class TestRactor < Test::Unit::TestCase
     no_inspect_key = Class.new { undef_method :inspect }.new.freeze
     e2 = assert_unshareable({ no_inspect_key => Mutex.new }, exception: Ractor::Error)
     assert_match(/from Hash value at key \x23<\x23<Class:/, e2.detailed_message)
+  end
+
+  def test_error_chain_escapes_nul_in_temporary_class_name
+    klass = Class.new
+    klass.set_temporary_name("a\0b")
+    obj = klass.new
+    obj.instance_variable_set(:@m, Mutex.new)
+    e = assert_unshareable([obj], exception: Ractor::Error)
+    assert_match(/from @m on an instance of a\\0b/, e.detailed_message)
+
+    e2 = assert_unshareable({ klass.new.freeze => Mutex.new }, exception: Ractor::Error)
+    assert_match(/from Hash value at key \x23<a\\0b:0x/, e2.detailed_message)
+  end
+
+  def test_error_wraps_freeze_error_with_reraisable_cause
+    obj = Class.new { undef_method :freeze }.new
+    begin
+      Ractor.make_shareable(obj)
+    rescue Ractor::Error => e
+      inner = assert_raise(NoMethodError) { raise e.cause }
+      assert_same e.cause, inner
+      assert_nil inner.cause
+    end
   end
 
   def test_error_chain_handles_internal_ivar_ids
@@ -2786,7 +2809,8 @@ class TestRactor < Test::Unit::TestCase
       MIXED = build_mixed.call
       e = Ractor.new { MIXED rescue $! }.value
       assert_kind_of Ractor::IsolationError, e
-      assert_include(e.detailed_message, "from @\u3042 on an instance of Object")
+      assert_include(e.detailed_message, "from @\\u3042 on an instance of Object")
+      assert_include(e.detailed_message, "from Hash value at key 8\n  from @\\xFF on an instance of Object")
 
       port = Ractor::Port.new
       r = Ractor.new(port) do |p|
@@ -2795,6 +2819,12 @@ class TestRactor < Test::Unit::TestCase
         obj.instance_variable_set("@\u3042".to_sym, +"mutable")
         obj.freeze
         9.times { |i| obj = { i => obj }.freeze }
+        shallow = Object.new
+        shallow.instance_variable_set("@\u3042".to_sym, +"mutable")
+        shallow.freeze
+        shallow_outer = Object.new
+        shallow_outer.instance_variable_set("@\xFF".b.to_sym, shallow)
+        klass.const_set(:SHALLOW_MIXED, shallow_outer.freeze)
         outer = Object.new
         outer.instance_variable_set("@\xFF".b.to_sym, obj)
         klass.const_set(:MIXED, outer.freeze)
@@ -2804,7 +2834,29 @@ class TestRactor < Test::Unit::TestCase
       klass = port.receive
       r.join
       e2 = assert_raise(Ractor::IsolationError) { klass::MIXED }
-      assert_include(e2.detailed_message, "from @\u3042 on an instance of Object")
+      assert_include(e2.detailed_message, "from @\\u3042 on an instance of Object")
+      assert_include(e2.detailed_message, "from Hash value at key 8\n  from @\\xFF on an instance of Object")
+
+      e3 = assert_raise(Ractor::IsolationError) { klass::SHALLOW_MIXED }
+      assert_include(e3.detailed_message, "from @\\u3042 on an instance of Object\n  from @\\xFF on an instance of Object")
+    RUBY
+  end
+
+  def test_error_chain_from_live_ractor_never_calls_inspect
+    assert_ractor(<<~'RUBY')
+      $inspected = false
+      key = Class.new { def inspect = ($inspected = true; "key") }.new.freeze
+      nul = Class.new { def inspect = "a\0b" }.new.freeze
+      LIVE_INSPECT = { key => [+"mutable"].freeze }.freeze
+      LIVE_NUL = { nul => [+"mutable"].freeze }.freeze
+
+      e = Ractor.new { LIVE_INSPECT rescue $! }.value
+      assert_kind_of Ractor::IsolationError, e
+      assert_match(/from Hash value at key \x23<\x23<Class:/, e.detailed_message)
+      refute $inspected
+
+      e2 = Ractor.new { LIVE_NUL rescue $! }.value
+      assert_match(/from Hash value at key \x23<\x23<Class:/, e2.detailed_message)
     RUBY
   end
 
@@ -2928,7 +2980,7 @@ class TestRactor < Test::Unit::TestCase
       assert_match(/from Hash value at key \x23<\x23<Class:/, e2.detailed_message)
 
       e3 = assert_raise(Ractor::IsolationError) { klass::NUL_SYM }
-      assert_match(/from Hash value at key :"a\\x00b"/, e3.detailed_message)
+      assert_match(/from Hash value at key :a\\0b/, e3.detailed_message)
 
       e4 = assert_raise(Ractor::IsolationError) { klass::DEEP }
       lines = e4.detailed_message.lines[1..].map(&:chomp)
