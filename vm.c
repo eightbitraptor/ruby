@@ -1786,20 +1786,7 @@ rb_proc_ractor_make_shareable_continue(VALUE self, VALUE replace_self, struct rb
         const struct rb_block *block = vm_proc_block(self);
         if (block->type != block_type_symbol) rb_raise(rb_eRuntimeError, "not supported yet");
 
-        VALUE proc_self = vm_block_self(block);
-        struct rb_ractor_error_chain self_chain = { .str = Qnil, .visited = chain ? chain->visited : NULL };
-        if (!rb_ractor_shareable_p_chain(proc_self, chain ? &self_chain : NULL)) {
-            if (chain && !self_chain.looped) {
-                rb_ractor_error_chain_splice(chain, &self_chain);
-                rb_ractor_error_chain_append(chain, "\n  from proc's self (an instance of %"PRIsVALUE")",
-                                             rb_class_name(CLASS_OF(proc_self)));
-            }
-            if (exception) {
-                *exception = rb_exc_new_str(rb_eRactorIsolationError,
-                                            rb_sprintf("Proc's self is not shareable: %"PRIsVALUE, self));
-            }
-            return false;
-        }
+        VM_ASSERT(vm_block_self(block) == Qundef);
     }
 
     RB_OBJ_SET_FROZEN_SHAREABLE(self);
