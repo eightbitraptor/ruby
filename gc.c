@@ -3888,6 +3888,83 @@ rb_gc_move_obj_during_marking(VALUE from, VALUE to)
     }
 }
 
+static inline bool
+ref_layout_add(uint64_t *mask, size_t mask_words, size_t byte_offset, size_t count)
+{
+    GC_ASSERT(byte_offset % sizeof(VALUE) == 0);
+
+    const size_t capacity = mask_words * 64;
+    const size_t first = byte_offset / sizeof(VALUE);
+    if (first > capacity || count > capacity - first) return false;
+
+    for (size_t word = first; word < first + count; word++) {
+        mask[word / 64] |= UINT64_C(1) << (word % 64);
+    }
+
+    return true;
+}
+
+#define REF_FIELDS(type, field, n) \
+    ref_layout_add(slot_word_mask, mask_words, offsetof(type, field), (n))
+
+bool
+rb_gc_obj_ref_layout(VALUE obj, uint64_t *slot_word_mask, size_t mask_words)
+{
+    if (FL_TEST_RAW(obj, RUBY_FL_WEAK_REFERENCE)) return false;
+    if (rb_obj_using_gen_fields_table_p(obj)) return false;
+
+    memset(slot_word_mask, 0, mask_words * sizeof(uint64_t));
+
+    if (!REF_FIELDS(struct RBasic, klass, 1)) return false;
+
+    switch (BUILTIN_TYPE(obj)) {
+      case T_FLOAT:
+      case T_BIGNUM:
+        return true;
+
+      case T_ARRAY:
+        if (!ARY_EMBED_P(obj)) return false;
+        return REF_FIELDS(struct RArray, as.ary, RARRAY_LEN(obj));
+
+      case T_STRING:
+        return STR_EMBED_P(obj);
+
+      case T_OBJECT: {
+        shape_id_t shape_id = RBASIC_SHAPE_ID(obj);
+        if (!rb_shape_embedded_p(shape_id) || rb_shape_complex_p(shape_id)) return false;
+        return REF_FIELDS(struct RObject, as.ary, RSHAPE_LEN(shape_id));
+      }
+
+      case T_STRUCT:
+        if (!FL_TEST_RAW(obj, RSTRUCT_EMBED_LEN_MASK)) return false;
+        return REF_FIELDS(struct RStruct, fields_obj, 1) &&
+            REF_FIELDS(struct RStruct, as.ary, RSTRUCT_EMBED_LEN(obj));
+
+      case T_SYMBOL:
+        return REF_FIELDS(struct RSymbol, fstr, 1);
+
+      case T_REGEXP:
+        return REF_FIELDS(struct RRegexp, src, 1);
+
+      case T_MATCH:
+        return REF_FIELDS(struct RMatch, str, 1) && REF_FIELDS(struct RMatch, regexp, 1);
+
+      case T_RATIONAL:
+        return REF_FIELDS(struct RRational, num, 1) && REF_FIELDS(struct RRational, den, 1);
+
+      case T_COMPLEX:
+        return REF_FIELDS(struct RComplex, real, 1) && REF_FIELDS(struct RComplex, imag, 1);
+
+      case T_FILE:
+        return RFILE(obj)->fptr == NULL;
+
+      default:
+        return false;
+    }
+}
+
+#undef REF_FIELDS
+
 static void
 gc_mark_children_ctx(const struct rb_gc_mark_ctx *ctx, VALUE obj)
 {

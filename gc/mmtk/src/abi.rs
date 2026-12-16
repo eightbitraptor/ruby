@@ -139,6 +139,11 @@ impl ObjectClosure {
     /// This method is intended to run Ruby VM code in `f` with temporarily modified behavior of
     /// `rb_gc_mark`, `rb_gc_mark_movable` and `rb_gc_location`
     ///
+    /// `f` receives a raw pointer to `visit_object`, valid only for the duration of `f`.
+    /// It must not hold a mutable reference to the closure across calls into the Ruby VM:
+    /// the installed C callback accesses the closure through the same raw pointer.
+    /// Tracing can also re-enter the callback when copying objects with generic instance variables.
+    ///
     /// Both `f` and `visit_object` may access and modify local variables in the environment where
     /// `set_temporarily_and_run_code` called.
     ///
@@ -150,13 +155,14 @@ impl ObjectClosure {
         f: F2,
     ) -> T
     where
-        F1: 'env + FnMut(&'static mut GCWorker<Ruby>, ObjectReference, bool) -> ObjectReference,
-        F2: 'env + FnOnce() -> T,
+        F1: 'env + FnMut(ObjectReference, bool) -> ObjectReference,
+        F2: 'env + FnOnce(*mut F1) -> T,
     {
         debug_assert!(
             std::ptr::fn_addr_eq(self.c_function, THE_UNREGISTERED_CLOSURE_FUNC),
             "set_temporarily_and_run_code is recursively called."
         );
+        let visit_object_ptr = std::ptr::addr_of_mut!(visit_object);
         // The C code reads these fields through a thread-local pointer that is
         // invisible to the Rust compiler, and this function's callers are C
         // functions whose bodies the optimizer cannot see either.  Plain
@@ -167,10 +173,10 @@ impl ObjectClosure {
             std::ptr::write_volatile(&mut self.c_function, Self::c_function_registered::<F1>);
             std::ptr::write_volatile(
                 &mut self.rust_closure,
-                &mut visit_object as *mut F1 as *mut libc::c_void,
+                visit_object_ptr.cast(),
             );
         }
-        let result = f();
+        let result = f(visit_object_ptr);
         unsafe {
             std::ptr::write_volatile(&mut *self, ObjectClosure::default());
         }
@@ -179,16 +185,15 @@ impl ObjectClosure {
 
     extern "C" fn c_function_registered<F>(
         rust_closure: *mut libc::c_void,
-        worker: *mut libc::c_void,
+        _gc_context: *mut libc::c_void,
         object: ObjectReference,
         pin: bool,
     ) -> ObjectReference
     where
-        F: FnMut(&'static mut GCWorker<Ruby>, ObjectReference, bool) -> ObjectReference,
+        F: FnMut(ObjectReference, bool) -> ObjectReference,
     {
         let rust_closure = unsafe { &mut *(rust_closure as *mut F) };
-        let worker = unsafe { &mut *(worker as *mut GCWorker<Ruby>) };
-        rust_closure(worker, object, pin)
+        rust_closure(object, pin)
     }
 
     extern "C" fn c_function_unregistered(

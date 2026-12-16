@@ -6,6 +6,8 @@
 //! directly.  There is no function pointer indirection, and calls can be
 //! inlined when building with cross-language LTO.
 
+use std::mem::MaybeUninit;
+
 use libc::c_int;
 use libc::c_void;
 
@@ -36,6 +38,13 @@ unsafe extern "C" {
     fn rb_mmtk_obj_optimal_size(object: ObjectReference) -> usize;
     fn rb_mmtk_update_object_references(object: ObjectReference);
     fn rb_mmtk_call_gc_mark_children(object: ObjectReference);
+    fn rb_mmtk_obj_ref_layout(
+        object: ObjectReference,
+        slot_word_mask: *mut u64,
+        mask_words: usize,
+    ) -> bool;
+    #[link_name = "rb_mmtk_immediate_mask"]
+    static RB_MMTK_IMMEDIATE_MASK: usize;
     fn rb_mmtk_handle_weak_references(object: ObjectReference, moving: bool);
     fn rb_mmtk_call_obj_free(object: ObjectReference) -> bool;
     fn rb_mmtk_vm_live_bytes() -> usize;
@@ -127,6 +136,23 @@ pub fn update_object_references(object: ObjectReference) {
 #[inline]
 pub fn call_gc_mark_children(object: ObjectReference) {
     unsafe { rb_mmtk_call_gc_mark_children(object) }
+}
+
+#[inline]
+pub fn obj_ref_layout<const N: usize>(
+    object: ObjectReference,
+    slot_word_mask: &mut MaybeUninit<[u64; N]>,
+) -> Option<&[u64; N]> {
+    if unsafe { rb_mmtk_obj_ref_layout(object, slot_word_mask.as_mut_ptr().cast(), N) } {
+        Some(unsafe { slot_word_mask.assume_init_ref() })
+    } else {
+        None
+    }
+}
+
+#[inline]
+pub fn immediate_mask() -> usize {
+    unsafe { RB_MMTK_IMMEDIATE_MASK }
 }
 
 #[inline]

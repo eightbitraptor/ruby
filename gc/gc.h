@@ -141,6 +141,11 @@ void rb_gc_initialize_vm_context(struct rb_gc_vm_context *context);
 MODULAR_GC_FN bool rb_gc_event_hook_required_p(rb_event_flag_t event);
 MODULAR_GC_FN void *rb_gc_get_ractor_newobj_cache(void);
 MODULAR_GC_FN void rb_gc_move_obj_during_marking(VALUE from, VALUE to);
+/* Bit i of slot_word_mask (bit 0 = flags) marks word i of obj as a strong movable
+ * VALUE slot; tracing and updating exactly those slots replaces both
+ * rb_gc_mark_children and rb_gc_update_object_references for obj.  On false the
+ * mask is undefined and the caller must use those two functions. */
+MODULAR_GC_FN bool rb_gc_obj_ref_layout(VALUE obj, uint64_t *slot_word_mask, size_t mask_words);
 MODULAR_GC_FN void rb_gc_print_backtrace();
 #endif
 

@@ -112,7 +112,7 @@ impl GCWork<Ruby> for PinPinningChildren {
         let mut pinned_objs = vec![];
         let mut newly_pinned_objs = vec![];
 
-        let visit_object = |_worker, target_object: ObjectReference, pin| {
+        let visit_object = |target_object: ObjectReference, pin| {
             log::trace!(
                 "    -> {} {}",
                 if pin { "(pin)" } else { "     " },
@@ -131,7 +131,7 @@ impl GCWork<Ruby> for PinPinningChildren {
 
         gc_tls
             .object_closure
-            .set_temporarily_and_run_code(visit_object, || {
+            .set_temporarily_and_run_code(visit_object, |_| {
                 for obj in self.pinning_objs.iter().cloned() {
                     log::trace!("  Pinning: {}", obj);
                     upcalls::call_gc_mark_children(obj);

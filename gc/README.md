@@ -27,6 +27,19 @@ Two GC implementations are included in Ruby:
     - `mmtk`: The GC that uses [MMTk](https://www.mmtk.io/) as the back-end. See Ruby-specific details in the [ruby/mmtk](https://github.com/ruby/mmtk) repository.
 2. Run your desired GC implementation by setting the `RUBY_GC_LIBRARY=<lib>` environment variable, where `lib` could be `default`, `mmtk`, or your own implementation (as long as you place it in the `dir` specified in step 1).
 
+### MMTk guarded reference scanner
+
+MMTk uses `rb_gc_obj_ref_layout` for objects whose references fit a bitmap of strong, movable slots.
+The scanner traces each slot and writes its forwarded value directly.
+It skips the separate reference-update pass only when the layout API accepts the object.
+
+The API accepts selected fixed layouts and embedded arrays, strings, objects, and structs.
+It rejects weak references, generic instance-variable tables, complex shapes, external storage, and unsupported types.
+Rejected objects retain the existing mark and reference-update paths.
+
+The scanner keeps the C tracing closure active on both paths.
+Object copies can invoke nested marking callbacks, including callbacks for generic instance variables.
+
 ## Modular GC API
 
 > [!WARNING]

@@ -194,7 +194,7 @@ impl GCWork<Ruby> for ProcessWeakReferences {
         if crate::mmtk().get_plan().current_gc_may_move_object() {
             let gc_tls: &mut GCThreadTLS = unsafe { GCThreadTLS::from_vwt_check(worker.tls) };
 
-            let visit_object = |_worker, target_object: ObjectReference, _pin| {
+            let visit_object = |target_object: ObjectReference, _pin| {
                 debug_assert!(
                     mmtk::memory_manager::is_mmtk_object(target_object.to_raw_address()).is_some(),
                     "Destination is not an MMTk object"
@@ -207,7 +207,7 @@ impl GCWork<Ruby> for ProcessWeakReferences {
 
             gc_tls
                 .object_closure
-                .set_temporarily_and_run_code(visit_object, || {
+                .set_temporarily_and_run_code(visit_object, |_| {
                     self.process_weak_references(true);
                 })
         } else {
@@ -260,7 +260,7 @@ trait GlobalTableProcessingWork {
 
         // `hash_foreach_replace` depends on `gb_object_moved_p` which has to have the semantics
         // of `trace_object` due to the way it is used in `UPDATE_IF_MOVED`.
-        let forward_object = |_worker, object: ObjectReference, _pin| {
+        let forward_object = |object: ObjectReference, _pin| {
             debug_assert!(
                 mmtk::memory_manager::is_mmtk_object(object.to_raw_address()).is_some(),
                 "{object} is not an MMTk object"
@@ -272,7 +272,7 @@ trait GlobalTableProcessingWork {
 
         gc_tls
             .object_closure
-            .set_temporarily_and_run_code(forward_object, || {
+            .set_temporarily_and_run_code(forward_object, |_| {
                 self.process_table();
             });
     }

@@ -1,3 +1,5 @@
+use std::mem::MaybeUninit;
+
 use crate::abi::GCThreadTLS;
 
 use crate::Ruby;
@@ -9,6 +11,7 @@ use mmtk::memory_manager;
 use mmtk::scheduler::GCWork;
 use mmtk::scheduler::GCWorker;
 use mmtk::scheduler::WorkBucketStage;
+use mmtk::util::Address;
 use mmtk::util::ObjectReference;
 use mmtk::util::VMWorkerThread;
 use mmtk::vm::ObjectTracer;
@@ -17,6 +20,8 @@ use mmtk::vm::Scanning;
 use mmtk::vm::SlotVisitor;
 
 pub struct VMScanning {}
+
+const REF_LAYOUT_MASK_WORDS: usize = 4;
 
 impl Scanning<Ruby> for VMScanning {
     const UNIQUE_OBJECT_ENQUEUING: bool = true;
@@ -43,7 +48,7 @@ impl Scanning<Ruby> for VMScanning {
             "Not an MMTk object: {object}",
         );
         let gc_tls = unsafe { GCThreadTLS::from_vwt_check(tls) };
-        let visit_object = |_worker, target_object: ObjectReference, pin| {
+        let visit_object = |target_object: ObjectReference, pin| {
             trace!(
                 "Tracing edge: {} -> {}{}",
                 object,
@@ -81,11 +86,16 @@ impl Scanning<Ruby> for VMScanning {
         };
         gc_tls
             .object_closure
-            .set_temporarily_and_run_code(visit_object, || {
-                upcalls::call_gc_mark_children(object);
+            .set_temporarily_and_run_code(visit_object, |visit_object| {
+                let mut slot_word_mask = MaybeUninit::<[u64; REF_LAYOUT_MASK_WORDS]>::uninit();
+                if let Some(layout) = upcalls::obj_ref_layout(object, &mut slot_word_mask) {
+                    Self::trace_ref_layout_slots(object, layout, visit_object);
+                } else {
+                    upcalls::call_gc_mark_children(object);
 
-                if crate::mmtk().get_plan().current_gc_may_move_object() {
-                    upcalls::update_object_references(object);
+                    if crate::mmtk().get_plan().current_gc_may_move_object() {
+                        upcalls::update_object_references(object);
+                    }
                 }
             });
     }
@@ -178,6 +188,33 @@ impl Scanning<Ruby> for VMScanning {
 impl VMScanning {
     const OBJECT_BUFFER_SIZE: usize = 4096;
 
+    fn trace_ref_layout_slots(
+        object: ObjectReference,
+        slot_word_mask: &[u64; REF_LAYOUT_MASK_WORDS],
+        visit_object: *mut impl FnMut(ObjectReference, bool) -> ObjectReference,
+    ) {
+        let immediate_mask = upcalls::immediate_mask();
+        let base = object.to_raw_address();
+        for (word_index, &word) in slot_word_mask.iter().enumerate() {
+            let mut bits = word;
+            while bits != 0 {
+                let slot_index = word_index * u64::BITS as usize + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                let slot = base + slot_index * std::mem::size_of::<usize>();
+                let value = unsafe { slot.load::<usize>() };
+                if value == 0 || value & immediate_mask != 0 {
+                    continue;
+                }
+                let target =
+                    unsafe { ObjectReference::from_raw_address_unchecked(Address::from_usize(value)) };
+                let forwarded = unsafe { (*visit_object)(target, false) };
+                if forwarded != target {
+                    unsafe { slot.store(forwarded.to_raw_address().as_usize()) };
+                }
+            }
+        }
+    }
+
     fn collect_object_roots_in<F: FnOnce()>(
         root_scan_kind: &str,
         gc_tls: &mut GCThreadTLS,
@@ -185,7 +222,7 @@ impl VMScanning {
         callback: F,
     ) {
         let mut buffer: Vec<ObjectReference> = Vec::new();
-        let visit_object = |_, object: ObjectReference, pin| {
+        let visit_object = |object: ObjectReference, pin| {
             debug!(
                 "[{}] Visiting object: {}{}",
                 root_scan_kind,
@@ -213,7 +250,7 @@ impl VMScanning {
         };
         gc_tls
             .object_closure
-            .set_temporarily_and_run_code(visit_object, callback);
+            .set_temporarily_and_run_code(visit_object, |_| callback());
 
         if !buffer.is_empty() {
             factory.create_process_pinning_roots_work(buffer);

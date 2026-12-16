@@ -356,6 +356,14 @@ rb_mmtk_call_gc_mark_children(MMTk_ObjectReference object)
     marking_parent_object = 0;
 }
 
+RB_MMTK_UPCALL bool
+rb_mmtk_obj_ref_layout(MMTk_ObjectReference object, uint64_t *slot_word_mask, size_t mask_words)
+{
+    return rb_gc_obj_ref_layout((VALUE)object, slot_word_mask, mask_words);
+}
+
+RB_MMTK_UPCALL const VALUE rb_mmtk_immediate_mask = RUBY_IMMEDIATE_MASK;
+
 RB_MMTK_UPCALL void
 rb_mmtk_handle_weak_references(MMTk_ObjectReference mmtk_object, bool moving)
 {
