@@ -35,6 +35,85 @@ class TestGc < Test::Unit::TestCase
     GC.stress = prev_stress
   end
 
+  def test_gc_retains_embedded_reference_graph
+    assert_separately([], <<~'RUBY')
+      node_class = Class.new do
+        attr_accessor :payload, :link
+
+        def initialize(payload)
+          @payload = payload
+          @link = self
+        end
+      end
+      pair_class = Struct.new(:left, :right)
+      immediates = [nil, false, true, 0, -1, 42, 1.25, :layout_symbol]
+      graph = Array.new(512) do |i|
+        node = node_class.new([i.to_s, immediates.dup])
+        pair_class.new(node, node)
+      end
+
+      4.times do
+        Array.new(10_000) { Object.new }
+        GC.start(full_mark: true)
+        graph.each_with_index do |pair, i|
+          assert_same(pair.left, pair.right)
+          assert_same(pair.left, pair.left.link)
+          assert_equal(i.to_s, pair.left.payload[0])
+          assert_equal(immediates, pair.left.payload[1])
+          assert_same(node_class, pair.left.class)
+          assert_same(pair_class, pair.class)
+        end
+      end
+    RUBY
+  end
+
+  def test_gc_retains_generic_fields_through_embedded_parents
+    assert_separately([], <<~'RUBY')
+      graph = Array.new(128) do |i|
+        child = i.to_s
+        child.instance_variable_set(:@payload, [i.to_s, Object.new])
+        [child]
+      end
+
+      4.times do
+        Array.new(10_000) { Object.new }
+        GC.start(full_mark: true)
+        graph.each_with_index do |parent, i|
+          child = parent.fetch(0)
+          assert_equal(i.to_s, child)
+          payload = child.instance_variable_get(:@payload)
+          assert_equal(i.to_s, payload.fetch(0))
+          assert_instance_of(Object, payload.fetch(1))
+        end
+      end
+    RUBY
+  end
+
+  def test_gc_retains_references_in_large_and_shared_layouts
+    assert_separately([], <<~'RUBY')
+      object = Object.new
+      300.times { |i| object.instance_variable_set(:"@field_#{i}", i.to_s) }
+      source = Array.new(1024) { |i| [i.to_s] }
+      shared = source.slice(100, 800)
+      source = nil
+      string = "shared contents" * 100
+      substring = string.byteslice(10, 1000)
+      string = nil
+
+      4.times do
+        Array.new(10_000) { Object.new }
+        GC.start(full_mark: true)
+        300.times do |i|
+          assert_equal(i.to_s, object.instance_variable_get(:"@field_#{i}"))
+        end
+        shared.each_with_index do |entry, i|
+          assert_equal((i + 100).to_s, entry.fetch(0))
+        end
+        assert_equal(("shared contents" * 100).byteslice(10, 1000), substring)
+      end
+    RUBY
+  end
+
   def use_rgengc?
     GC::OPTS.include? 'USE_RGENGC'.freeze
   end
