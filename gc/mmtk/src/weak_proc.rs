@@ -1,4 +1,6 @@
 use std::sync::Mutex;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 
 use mmtk::scheduler::GCWork;
 use mmtk::scheduler::GCWorker;
@@ -13,6 +15,10 @@ use crate::upcalls;
 pub struct WeakProcessor {
     non_parallel_obj_free_candidates: Mutex<Vec<ObjectReference>>,
     parallel_obj_free_candidates: Vec<Mutex<Vec<ObjectReference>>>,
+    next_parallel_bucket: AtomicUsize,
+    dead_obj_free_queue: Mutex<Vec<ObjectReference>>,
+    free_drainer_lock: Mutex<()>,
+    remaining_obj_free_packets: AtomicUsize,
 
     /// Objects that needs `obj_free` called when dying.
     /// If it is a bottleneck, replace it with a lock-free data structure,
@@ -31,6 +37,10 @@ impl WeakProcessor {
         Self {
             non_parallel_obj_free_candidates: Mutex::new(Vec::new()),
             parallel_obj_free_candidates: vec![Mutex::new(Vec::new())],
+            next_parallel_bucket: AtomicUsize::new(0),
+            dead_obj_free_queue: Mutex::new(Vec::new()),
+            free_drainer_lock: Mutex::new(()),
+            remaining_obj_free_packets: AtomicUsize::new(0),
             weak_references: Mutex::new(Vec::new()),
         }
     }
@@ -59,12 +69,11 @@ impl WeakProcessor {
 
         if can_parallel_free {
             let num_buckets = self.parallel_obj_free_candidates.len();
-            for (idx, candidates) in self.parallel_obj_free_candidates.iter().enumerate() {
-                let mut bucket = candidates.lock().unwrap();
-                for &obj in objects.iter().skip(idx).step_by(num_buckets) {
-                    bucket.push(obj);
-                }
-            }
+            let idx = self.next_parallel_bucket.fetch_add(1, Ordering::Relaxed) % num_buckets;
+            self.parallel_obj_free_candidates[idx]
+                .lock()
+                .unwrap()
+                .extend_from_slice(objects);
         } else {
             self.non_parallel_obj_free_candidates
                 .lock()
@@ -102,6 +111,11 @@ impl WeakProcessor {
         worker: &mut GCWorker<Ruby>,
         _tracer_context: impl ObjectTracerContext<Ruby>,
     ) {
+        self.remaining_obj_free_packets.store(
+            1 + self.parallel_obj_free_candidates.len(),
+            Ordering::Release,
+        );
+
         worker.add_work(
             WorkBucketStage::VMRefClosure,
             ProcessNonParallelObjFreeCanadidates {},
@@ -128,27 +142,89 @@ impl WeakProcessor {
         worker.scheduler().work_buckets[WorkBucketStage::VMRefClosure]
             .bulk_add(vec![Box::new(UpdateWbUnprotectedObjectsList) as _]);
     }
+
+    fn drain_dead_obj_free_queue(&self, wait_if_busy: bool) {
+        loop {
+            let guard = if wait_if_busy {
+                self.free_drainer_lock.lock().unwrap()
+            } else {
+                match self.free_drainer_lock.try_lock() {
+                    Ok(guard) => guard,
+                    Err(_) => return,
+                }
+            };
+
+            loop {
+                let batch = {
+                    let mut queue = self.dead_obj_free_queue.lock().unwrap();
+                    if queue.is_empty() {
+                        break;
+                    }
+                    std::mem::take(&mut *queue)
+                };
+                upcalls::free_objs(&batch);
+            }
+
+            drop(guard);
+
+            if self.dead_obj_free_queue.lock().unwrap().is_empty() {
+                return;
+            }
+        }
+    }
 }
 
 fn process_obj_free_candidates(obj_free_candidates: &mut Vec<ObjectReference>) {
     let num_candidates = obj_free_candidates.len();
     let mut num_retained = 0;
-    let mut num_need_obj_free = 0;
+    let may_move = crate::mmtk().get_plan().current_gc_may_move_object();
+    let mut dead_objs = Vec::new();
 
-    obj_free_candidates.retain_mut(|object| {
-        if object.is_reachable() {
-            let new_object = object.forward();
-            trace!("Forwarding obj_free candidate: {object} -> {new_object}");
-            *object = new_object;
-            num_retained += 1;
-            true
-        } else {
-            if upcalls::call_obj_free(*object) {
-                num_need_obj_free += 1;
+    if may_move {
+        obj_free_candidates.retain_mut(|object| {
+            if object.is_reachable() {
+                let new_object = object.forward();
+                trace!("Forwarding obj_free candidate: {object} -> {new_object}");
+                *object = new_object;
+                num_retained += 1;
+                true
+            } else {
+                dead_objs.push(*object);
+                false
             }
-            false
-        }
-    });
+        });
+    } else {
+        obj_free_candidates.retain(|object| {
+            if object.is_reachable() {
+                num_retained += 1;
+                true
+            } else {
+                dead_objs.push(*object);
+                false
+            }
+        });
+    }
+
+    upcalls::filter_dead_objs(&mut dead_objs);
+    let num_need_obj_free = dead_objs.len();
+
+    let weak_proc = &crate::binding().weak_proc;
+    if !dead_objs.is_empty() {
+        weak_proc
+            .dead_obj_free_queue
+            .lock()
+            .unwrap()
+            .append(&mut dead_objs);
+    }
+
+    let is_last = weak_proc
+        .remaining_obj_free_packets
+        .fetch_sub(1, Ordering::AcqRel)
+        == 1;
+    if is_last || num_need_obj_free > 0 {
+        weak_proc.drain_dead_obj_free_queue(is_last);
+    }
+
     probe::probe!(
         ruby_mmtk,
         process_obj_free_candidates,

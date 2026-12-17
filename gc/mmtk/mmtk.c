@@ -125,6 +125,7 @@ RB_THREAD_LOCAL_SPECIFIER VALUE marking_parent_object;
 #endif
 
 static inline VALUE rb_mmtk_call_object_closure(VALUE obj, bool pin);
+static struct objspace *the_objspace = NULL;
 
 RB_MMTK_UPCALL void
 rb_mmtk_init_gc_worker_thread(MMTk_VMWorkerThread gc_thread_tls)
@@ -380,30 +381,64 @@ rb_mmtk_handle_weak_references(MMTk_ObjectReference mmtk_object, bool moving)
     marking_parent_object = 0;
 }
 
-RB_MMTK_UPCALL bool
-rb_mmtk_call_obj_free(MMTk_ObjectReference object)
+RB_MMTK_UPCALL size_t
+rb_mmtk_filter_dead_objs(MMTk_ObjectReference *objects, size_t count)
 {
-    VALUE obj = (VALUE)object;
-    struct objspace *objspace = rb_gc_get_objspace();
+    if (RB_UNLIKELY(rb_gc_event_hook_required_p(RUBY_INTERNAL_EVENT_FREEOBJ))) {
+        return count;
+    }
+
+    size_t kept = 0;
+    for (size_t i = 0; i < count; i++) {
+        VALUE obj = (VALUE)objects[i];
+        if (RB_UNLIKELY(rb_gc_obj_needs_cleanup_p(obj))) {
+            objects[kept++] = objects[i];
+        }
+#ifdef MMTK_DEBUG
+        else {
+            memset((void *)obj, 0, rb_gc_impl_obj_slot_size(obj));
+        }
+#endif
+    }
+
+    return kept;
+}
+
+RB_MMTK_UPCALL size_t
+rb_mmtk_free_objs(const MMTk_ObjectReference *objects, size_t count)
+{
+    struct objspace *objspace = the_objspace;
+    size_t freed = 0;
 
     if (RB_UNLIKELY(rb_gc_event_hook_required_p(RUBY_INTERNAL_EVENT_FREEOBJ))) {
-        pthread_mutex_lock(&objspace->event_hook_mutex);
-        rb_gc_event_hook(obj, RUBY_INTERNAL_EVENT_FREEOBJ);
-        pthread_mutex_unlock(&objspace->event_hook_mutex);
-    }
+        for (size_t i = 0; i < count; i++) {
+            VALUE obj = (VALUE)objects[i];
+            pthread_mutex_lock(&objspace->event_hook_mutex);
+            rb_gc_event_hook(obj, RUBY_INTERNAL_EVENT_FREEOBJ);
+            pthread_mutex_unlock(&objspace->event_hook_mutex);
 
-    bool rv = false;
-
-    if (RB_UNLIKELY(rb_gc_obj_needs_cleanup_p(obj))) {
-        rv = true;
-        rb_gc_obj_free(objspace, obj);
-    }
+            if (RB_UNLIKELY(rb_gc_obj_needs_cleanup_p(obj))) {
+                freed++;
+                rb_gc_obj_free(objspace, obj);
+            }
 
 #ifdef MMTK_DEBUG
-    memset((void *)obj, 0, rb_gc_impl_obj_slot_size(obj));
+            memset((void *)obj, 0, rb_gc_impl_obj_slot_size(obj));
 #endif
+        }
+        return freed;
+    }
 
-    return rv;
+    for (size_t i = 0; i < count; i++) {
+        VALUE obj = (VALUE)objects[i];
+        rb_gc_obj_free(objspace, obj);
+
+#ifdef MMTK_DEBUG
+        memset((void *)obj, 0, rb_gc_impl_obj_slot_size(obj));
+#endif
+    }
+
+    return count;
 }
 
 RB_MMTK_UPCALL size_t
@@ -586,7 +621,6 @@ rb_gc_impl_objspace_alloc(void)
     /* One heap, binding and objspace per process (multi_objspace_p=false).  The VM
      * shares the same objspace across all Ractors, so a re-entry returns the same
      * instance. */
-    static struct objspace *the_objspace = NULL;
     if (the_objspace == NULL) {
         MMTk_Builder *builder = rb_mmtk_builder_init();
         MMTk_RubyBindingOptions binding_options = {

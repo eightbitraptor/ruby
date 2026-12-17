@@ -46,7 +46,8 @@ unsafe extern "C" {
     #[link_name = "rb_mmtk_immediate_mask"]
     static RB_MMTK_IMMEDIATE_MASK: usize;
     fn rb_mmtk_handle_weak_references(object: ObjectReference, moving: bool);
-    fn rb_mmtk_call_obj_free(object: ObjectReference) -> bool;
+    fn rb_mmtk_filter_dead_objs(objects: *mut ObjectReference, count: usize) -> usize;
+    fn rb_mmtk_free_objs(objects: *const ObjectReference, count: usize) -> usize;
     fn rb_mmtk_vm_live_bytes() -> usize;
     fn rb_mmtk_update_global_tables(tbl_idx: c_int, moving: bool);
     fn rb_mmtk_global_tables_count() -> c_int;
@@ -161,8 +162,20 @@ pub fn handle_weak_references(object: ObjectReference, moving: bool) {
 }
 
 #[inline]
-pub fn call_obj_free(object: ObjectReference) -> bool {
-    unsafe { rb_mmtk_call_obj_free(object) }
+pub fn filter_dead_objs(objects: &mut Vec<ObjectReference>) {
+    if objects.is_empty() {
+        return;
+    }
+    let kept = unsafe { rb_mmtk_filter_dead_objs(objects.as_mut_ptr(), objects.len()) };
+    objects.truncate(kept);
+}
+
+#[inline]
+pub fn free_objs(objects: &[ObjectReference]) -> usize {
+    if objects.is_empty() {
+        return 0;
+    }
+    unsafe { rb_mmtk_free_objs(objects.as_ptr(), objects.len()) }
 }
 
 #[inline]
